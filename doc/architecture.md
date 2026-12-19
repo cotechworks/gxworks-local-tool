@@ -1,6 +1,6 @@
 # アーキテクチャ
 
-更新日 2026-12-19
+更新日 2026-12-20
 
 ## 全体構成
 
@@ -10,7 +10,7 @@ Codex が `server.py` を MCP サーバーとして起動し、標準入出力�
 
 | ファイル | 役割 |
 | --- | --- |
-| `server.py` | 起動引数、ファイルへのアクセス範囲、MCP ツール、置換プレビューと別名保存を管理する。 |
+| `server.py` | 起動引数、ファイルへのアクセス範囲、MCP ツール、置換・追加プレビューと別名保存を管理する。 |
 | `.codex/config.toml` | 開発リポジトリ向けに MCP 起動方法を指定する。現行設定は読み取り専用。 |
 | `requirements.txt` | Python パッケージのバージョンを固定する。 |
 | `README.md` | 環境構築、Codex からの利用手順、対応範囲を記載する。 |
@@ -22,10 +22,12 @@ Codex が `server.py` を MCP サーバーとして起動し、標準入出力�
 
 ## 主要な処理
 
-1. `main` は `--root` と `--gxworks-agent` を検証する。出力を有効にする場合は入力と包含関係のない既存ディレクトリを `--output-root` に指定する。
+1. `main` は `--root` と `--gxworks-agent` を検証する。編集の出力は `--save-beside-input` で有効にする。`--output-root` は以前の別フォルダ出力の参照に使う。
 2. `open_project` が許可ルートからの相対パスを検査し、読んだバイト列を `gxw.offline_project.read_offline_project` に渡す。読み取りツールは `from_output=true` で出力側を参照できる。
-3. `preview_instruction_replacement` が編集前の命令とオペランドの一致を確認し、`edit_ladder_project` を呼び出す。結果をメモリ上で読み直し、ラダーレコードの差分が指定の一件であり、ほかの公開プロジェクトストリームとマッピングが変化していないことを確認する。
-4. `save_instruction_replacement` は元データを再読込してハッシュを照合する。一時ファイルへの書込みとハッシュ照合を経て、Windows のファイル名変更で別名の出力を公開する。既存出力名への上書きは拒否する。
+3. `preview_instruction_replacement` と `preview_instruction_insertion` が編集前の命令とオペランドの一致を確認し、`edit_ladder_project` を呼び出す。結果をメモリ上で読み直し、ラダーレコードの差分が指定の一件であり、ほかの公開プロジェクトストリームとマッピングが変化していないことを確認する。
+4. `preview_ladder_block_before_end` は指定された END を照合し、LD・必要な AND・出力命令を一括挿入する。追加した命令列を除いたレコード列が編集前と一致することを確認する。
+5. `read_ladder` が既存パーサーの回路分割から挿入候補を返す。`preview_ladder_block_between` は候補位置と既存命令を照合し、追加後も既存回路の境界が維持され、新しい回路が独立することを検証する。
+6. `save_instruction_edit` は元データを再読込してハッシュを照合する。一時ファイルへの書込みとハッシュ照合を経て、Windows のファイル名変更で入力と同じディレクトリに別名の出力を公開する。従来の `save_instruction_replacement` も利用できる。既存出力名への上書きは拒否する。
 
 ## 外部依存
 

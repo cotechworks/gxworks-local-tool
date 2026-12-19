@@ -22,14 +22,22 @@ python -m venv $venv
 2. `read_ladder` で選んだ `source_name` の命令・オペランドを取得します。既定は50レコードです。続きは `next_offset` を指定します。行コメント等が必要な場合は `include_comments=true` を指定します。
 3. `read_device_comments` で `addresses` に指定したアドレスの保存済みコメントを取得します。重複する表でコメントが競合するアドレスは `ambiguous` に返します。
 
-## 既存ラダー命令を一件置換する
+## ラダー命令を一件置換・追加する
 
 1. `read_ladder` から、対象の `source_name` と `record_index`、現在の `op` と `args` を取得します。
-2. `preview_instruction_replacement` に対象と編集前後の命令を渡します。ファイルへの出力はこの段階では発生しません。差分と `preview_id` を確認します。
-3. 差分確認後に同じ MCP セッションで `save_instruction_replacement` を呼び、`preview_id` と元ファイルと異なる `output_name` を指定します。入力ファイルと同じディレクトリに保存します。出力ファイル名は拡張子を除いて30文字以内です。既存ファイルへの上書きやプレビュー後に入力が変わった場合は保存を拒否します。プレビューは各 MCP セッションで最新の1件が有効です。
+2. `preview_instruction_replacement` に対象と編集前後の命令を渡します。追加する場合は `preview_instruction_insertion` に挿入先の命令と、追加する `new_op`、`new_args` を渡します。指定命令の直前に挿入され、`END` も挿入位置として指定できます。ファイルへの出力はこの段階では発生しません。差分と `preview_id` を確認します。
+3. 差分確認後に同じ MCP セッションで `save_instruction_edit` を呼び、`preview_id` と元ファイルと異なる `output_name` を指定します。入力ファイルと同じディレクトリに保存します。出力ファイル名は拡張子を除いて30文字以内です。既存ファイルへの上書きやプレビュー後に入力が変わった場合は保存を拒否します。プレビューは各 MCP セッションで最新の1件が有効です。
 4. `read_ladder` に保存結果の `relative_path` を渡して確認します。`from_output=true` は以前の別フォルダ出力を参照するときに使います。
 
-完全に解析できた通常ラダーで、一つの既存命令を一つの命令に置換できます。プレビュー時に読み戻しを行い、対象以外のラダーレコードと公開プロジェクトオブジェクトに差分がないことを検証します。出力ファイルのコンパイル状態は更新前の状態から失効しているため、GX Works2 で再コンパイルして確認してください。
+完全に解析できた通常ラダーで、一つの既存命令を置換するか、一つの命令を追加できます。プレビュー時に読み戻しを行い、対象以外のラダーレコードと公開プロジェクトオブジェクトに差分がないことを検証します。出力ファイルのコンパイル状態は更新前の状態から失効しているため、GX Works2 で再コンパイルして確認してください。
+
+## END 直前に回路ブロックを追加する
+
+`read_ladder` で取得した `END` の `record_index` を、`preview_ladder_block_before_end` の `end_record_index` に指定します。`contacts` に直列の a 接点、`output_op` に `OUT` または `MOV`、`output_args` に出力命令のオペランドを渡します。先頭の接点は `LD`、後続は `AND` になります。プレビュー確認後は `save_instruction_edit` で別名保存し、返された相対パスで読み戻します。
+
+## 既存回路の間に回路ブロックを追加する
+
+`read_ladder` がページごとに返す `inter_block_insertion_indices` から、後ろ側の回路の先頭を選びます。`preview_ladder_block_between` にその `record_index` と命令の `expected_op`・`expected_args`、新しい `contacts`・`output_op`・`output_args` を渡します。接点・出力の指定と保存方法は END 直前への追加と同じです。回路先頭の直前にコメントなどの非命令レコードがある境界は挿入候補から除きます。
 
 ## 読み取り範囲
 

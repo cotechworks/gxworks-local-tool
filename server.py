@@ -1,4 +1,4 @@
-"""Inspect saved GX Works2 projects and optionally export one instruction replacement."""
+"""Inspect saved GX Works2 projects and optionally export ladder edits."""
 import argparse
 import hashlib
 import os
@@ -49,6 +49,17 @@ def select_ladder(project, source_name):
             or selected["language"] != "ladder" or not selected["readable"]):
         raise ValueError("inspect_project が返す読み取り可能なラダーの source_name を指定してください。")
     return selected
+
+
+def block_start_indices(ordered):
+    return [net["raw_instructions"][0]["record_index"] for net in ordered["raw_networks"]
+            if net["raw_instructions"]]
+
+
+def inter_block_indices(ordered):
+    rows = ordered["source_records"]
+    return [index for index in block_start_indices(ordered)[1:]
+            if rows[index].get("op") not in (None, "END") and rows[index - 1].get("op")]
 
 
 def create_server(root, output_root=None, *, save_beside_input=False):
@@ -111,6 +122,9 @@ def create_server(root, output_root=None, *, save_beside_input=False):
                 "parse_status": coverage["parse_status"], "semantic_status": coverage["semantic_status"],
                 "runtime_verified": False, "total_records": len(source),
                 "next_offset": next_offset if next_offset < len(source) else None,
+                "inter_block_insertion_indices": [
+                    i for i in inter_block_indices(result) if offset <= i < next_offset
+                ] if coverage["parse_status"] == "complete" and selected["unit_kind"] == "program" else [],
                 "records": records, "device_operands_on_page": sorted(devices)}
 
     @server.tool(annotations=annotation)
@@ -146,6 +160,52 @@ def register_edit_tools(server, load, root):
                                         expected_op: str, expected_args: list[str],
                                         replacement_op: str, replacement_args: list[str]) -> dict:
         """Preview one LD instruction replacement in a backup. Use the exact record_index, op and args from read_ladder."""
+        return preview_edit(relative_path, source_name, record_index,
+                            {"op": expected_op, "args": expected_args},
+                            [{"op": replacement_op, "args": replacement_args}], "replace")
+
+    @server.tool(annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False))
+    def preview_instruction_insertion(relative_path: str, source_name: str, record_index: int,
+                                      expected_op: str, expected_args: list[str],
+                                      new_op: str, new_args: list[str]) -> dict:
+        """Preview inserting one LD instruction before the specified existing instruction (including END)."""
+        return preview_edit(relative_path, source_name, record_index,
+                            {"op": expected_op, "args": expected_args},
+                            [{"op": new_op, "args": new_args}], "insert_before")
+
+    @server.tool(annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False))
+    def preview_ladder_block_before_end(relative_path: str, source_name: str, end_record_index: int,
+                                        contacts: list[str], output_op: str, output_args: list[str]) -> dict:
+        """Preview adding one block before END: normally open contacts in series, followed by OUT or MOV."""
+        return preview_edit(relative_path, source_name, end_record_index,
+                            {"op": "END", "args": []}, block_instructions(contacts, output_op, output_args),
+                            "insert_before", block=True)
+
+    @server.tool(annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False))
+    def preview_ladder_block_between(relative_path: str, source_name: str, record_index: int,
+                                     expected_op: str, expected_args: list[str], contacts: list[str],
+                                     output_op: str, output_args: list[str]) -> dict:
+        """Preview inserting one block at an inter_block_insertion_indices position returned by read_ladder."""
+        return preview_edit(relative_path, source_name, record_index,
+                            {"op": expected_op, "args": expected_args},
+                            block_instructions(contacts, output_op, output_args),
+                            "insert_before", block=True, between=True)
+
+    def block_instructions(contacts, output_op, output_args):
+        output_op = output_op.strip().upper()
+        if not contacts or any(not device.strip() for device in contacts):
+            raise ValueError("直列接点のデバイスを1件以上指定してください。")
+        if output_op not in {"OUT", "MOV"} or len(output_args) != {"OUT": 1, "MOV": 2}[output_op]:
+            raise ValueError("出力は OUT（1オペランド）または MOV（2オペランド）を指定してください。")
+        instructions = [{"op": "LD" if index == 0 else "AND", "args": [device]}
+                        for index, device in enumerate(contacts)]
+        instructions.append({"op": output_op, "args": output_args})
+        return instructions
+
+    def preview_edit(relative_path, source_name, record_index, expected, instructions, operation,
+                     *, block=False, between=False):
+        inserting = operation == "insert_before"
+        instructions = [{**row, "op": row["op"].strip().upper()} for row in instructions]
         project = load(relative_path)
         selected = select_ladder(project, source_name)
         before = read_ordered_program(project, selected["source_name"])
@@ -155,28 +215,42 @@ def register_edit_tools(server, load, root):
         if not 0 <= record_index < len(rows):
             raise ValueError("record_index が範囲外です。")
         original = rows[record_index]
-        expected = {"op": expected_op, "args": expected_args}
-        replacement = {"op": replacement_op.strip().upper(), "args": replacement_args}
-        if "op" not in original or original["op"] == "END":
+        if "op" not in original or (not inserting and original["op"] == "END"):
             raise ValueError("通常のラダー命令を指定してください。")
         if expected != {"op": original["op"], "args": original["args"]}:
             raise ValueError("指定した編集前の命令がバックアップの内容と一致しません。")
-        if replacement == expected or replacement["op"] == "END":
-            raise ValueError("既存命令を異なる、END 以外の一命令で置換してください。")
+        if block and selected["unit_kind"] != "program":
+            raise ValueError("回路ブロックを追加できるのは END がある通常ラダープログラムです。")
+        if between and record_index not in inter_block_indices(before):
+            raise ValueError("read_ladder が返す既存回路間の挿入位置を指定してください。")
+        if (any(not row["op"] or row["op"] == "END" for row in instructions)
+                or (not inserting and instructions == [expected])):
+            raise ValueError("END 以外の命令を指定してください。置換では変更前と異なる命令が必要です。")
         edited = edit_ladder_project(project.raw, selected["source_name"], [{
-            "operation": "replace", "record_index": record_index,
-            "expected": expected, "instructions": [replacement],
+            "operation": operation, "record_index": record_index,
+            "expected": expected, "instructions": instructions,
         }])
         if not 0 < len(edited.data) <= MAX_PROJECT_BYTES:
             raise ValueError("結果ファイルが読み取り上限を超えています。")
         output_project = read_offline_project(edited.data)
         after = read_ordered_program(output_project, selected["source_name"])
         new_rows = after["source_records"]
-        if (after["coverage"]["parse_status"] != "complete" or len(rows) != len(new_rows)
-                or {"op": new_rows[record_index].get("op"), "args": new_rows[record_index].get("args")} != replacement
-                or [i for i, (old, new) in enumerate(zip(rows, new_rows))
-                    if old["raw_hex"] != new["raw_hex"]] != [record_index]):
-            raise ValueError("読み戻したラダーの差分が、指定された命令置換一件と一致しません。")
+        old_raw = [row["raw_hex"] for row in rows]
+        new_raw = [row["raw_hex"] for row in new_rows]
+        if not inserting:
+            del old_raw[record_index]
+        end = record_index + len(instructions)
+        edited_rows = new_rows[record_index:end]
+        if (after["coverage"]["parse_status"] != "complete"
+                or [{"op": row.get("op"), "args": row.get("args")} for row in edited_rows] != instructions
+                or old_raw != new_raw[:record_index] + new_raw[end:]):
+            raise ValueError("読み戻したラダーの差分が、指定された命令編集と一致しません。")
+        if between:
+            starts = block_start_indices(before)
+            shifted = [i if i < record_index else i + len(instructions) for i in starts]
+            shifted.insert(starts.index(record_index), record_index)
+            if block_start_indices(after) != shifted:
+                raise ValueError("追加した回路と既存回路の境界を読み戻せませんでした。")
         if (project.mapping != output_project.mapping or project.streams.keys() != output_project.streams.keys()
                 or [name for name in project.streams
                     if project.streams[name] != output_project.streams[name]] != [selected["source_name"]]):
@@ -188,14 +262,20 @@ def register_edit_tools(server, load, root):
         with lock:
             pending.clear()
             pending[preview_id] = (relative_path, baseline, edited.data, output_hash)
+        after_details = [{"step": row["step"], **instruction}
+                         for row, instruction in zip(edited_rows, instructions)]
         return {"preview_id": preview_id, "source_name": selected["source_name"],
                 "record_index": record_index, "before": {"step": original["step"], **expected},
-                "after": {"step": new_rows[record_index]["step"], **replacement},
+                "after": after_details if block else after_details[0],
+                "operation": operation,
                 "source_sha256": baseline, "output_sha256": output_hash,
-                "verified_instruction_changes": 1, "gxworks_compile": "not_run"}
+                "verified_instruction_changes": len(instructions), "gxworks_compile": "not_run"}
 
-    @server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=False))
-    def save_instruction_replacement(preview_id: str, output_name: str) -> dict:
+    save_annotations = ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=False)
+
+    @server.tool(name="save_instruction_replacement", annotations=save_annotations)
+    @server.tool(annotations=save_annotations)
+    def save_instruction_edit(preview_id: str, output_name: str) -> dict:
         """Save the reviewed preview as a new .gxw beside the input file. Call only after the user approves the preview."""
         name = Path(output_name)
         if (name.name != output_name or ":" in output_name or os.path.isreserved(output_name)

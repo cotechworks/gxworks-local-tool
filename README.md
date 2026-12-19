@@ -16,7 +16,7 @@ python -m venv $venv
 
 この作業フォルダを Codex の信頼済みプロジェクトとして開きます。同梱の `.codex/config.toml` はこの PC のパスを使います。別の PC では Python・スクリプト・GXWorks Agent・読み取り対象ルートのパスを更新してください。設定を読み込んだ新しいセッションで MCP ツールが表示されることを確認してください。
 
-設定の `--root` は読み取り専用の入力ルートで、バックアップフォルダ `C:\Users\cotec\Desktop\新しいフォルダー` です。各ツールの `relative_path` には、たとえば `検証用/試験.gxw` のように、そのルートからの相対パスを渡します。対象を絞る場合は `--root` を案件コピー用の下位フォルダに変更できます。PLC プロジェクトの設定では、編集済みコピー専用の `--output-root` も指定しています。このツールの開発フォルダにある設定は読み取り専用です。
+設定の `--root` は入力ルートで、バックアップフォルダ `C:\Users\cotec\Desktop\新しいフォルダー` です。各ツールの `relative_path` には、たとえば `検証用/試験.gxw` のように、そのルートからの相対パスを渡します。対象を絞る場合は `--root` を案件コピー用の下位フォルダに変更できます。PLC プロジェクトでは `--save-beside-input` を指定し、入力と同じフォルダに別名保存できます。`--output-root` は以前の別フォルダ出力を参照するための設定です。このツールの開発フォルダにある設定は読み取り専用です。
 
 1. `inspect_project` で CPU 名、プログラムの `source_name`、読取対応状況、コメント表の件数を取得します。
 2. `read_ladder` で選んだ `source_name` の命令・オペランドを取得します。既定は50レコードです。続きは `next_offset` を指定します。行コメント等が必要な場合は `include_comments=true` を指定します。
@@ -26,8 +26,8 @@ python -m venv $venv
 
 1. `read_ladder` から、対象の `source_name` と `record_index`、現在の `op` と `args` を取得します。
 2. `preview_instruction_replacement` に対象と編集前後の命令を渡します。ファイルへの出力はこの段階では発生しません。差分と `preview_id` を確認します。
-3. 差分確認後に同じ MCP セッションで `save_instruction_replacement` を呼び、`preview_id` と元ファイルと異なる `output_name` を指定します。出力先は `%LOCALAPPDATA%/gxworks-local-tool/exports` です。既存ファイルへの上書きやプレビュー後に入力が変わった場合は保存を拒否します。プレビューは各 MCP セッションで最新の1件が有効です。
-4. `read_ladder` に出力名を `relative_path` として渡し、`from_output=true` を指定して保存結果を確認します。`inspect_project` と `read_device_comments` でも同じ指定が使えます。
+3. 差分確認後に同じ MCP セッションで `save_instruction_replacement` を呼び、`preview_id` と元ファイルと異なる `output_name` を指定します。入力ファイルと同じディレクトリに保存します。出力ファイル名は拡張子を除いて30文字以内です。既存ファイルへの上書きやプレビュー後に入力が変わった場合は保存を拒否します。プレビューは各 MCP セッションで最新の1件が有効です。
+4. `read_ladder` に保存結果の `relative_path` を渡して確認します。`from_output=true` は以前の別フォルダ出力を参照するときに使います。
 
 完全に解析できた通常ラダーで、一つの既存命令を一つの命令に置換できます。プレビュー時に読み戻しを行い、対象以外のラダーレコードと公開プロジェクトオブジェクトに差分がないことを検証します。出力ファイルのコンパイル状態は更新前の状態から失効しているため、GX Works2 で再コンパイルして確認してください。
 

@@ -15,9 +15,7 @@ from mcp.types import ToolAnnotations
 MAX_PROJECT_BYTES = 32 * 1024 * 1024
 
 
-def open_project(root, relative_path):
-    from gxw.offline_project import read_offline_project
-
+def project_path(root, relative_path):
     name = Path(relative_path)
     if (name.anchor or ".." in name.parts or ":" in relative_path
             or name.suffix.lower() != ".gxw"
@@ -32,7 +30,13 @@ def open_project(root, relative_path):
             raise ValueError("リンク、ジャンクション、オンライン専用ファイルは読み取れません。")
     if not path.resolve().is_relative_to(root) or not stat.S_ISREG(info.st_mode):
         raise ValueError("指定フォルダ内の通常ファイルを指定してください。")
-    with path.open("rb") as stream:
+    return path
+
+
+def open_project(root, relative_path):
+    from gxw.offline_project import read_offline_project
+
+    with project_path(root, relative_path).open("rb") as stream:
         data = stream.read(MAX_PROJECT_BYTES + 1)
     if len(data) > MAX_PROJECT_BYTES:
         raise ValueError("32 MiB を超えるプロジェクトは読み取れません。")
@@ -47,7 +51,7 @@ def select_ladder(project, source_name):
     return selected
 
 
-def create_server(root, output_root=None):
+def create_server(root, output_root=None, *, save_beside_input=False):
     from gxw.models import GXWFormatError
     from gxw.offline_project import read_ordered_program
 
@@ -125,13 +129,13 @@ def create_server(root, output_root=None):
                 "ambiguous": [a for a in selected if a in ambiguous],
                 "unreadable_table_count": sum(i["code"] == "uncovered_comment_table" for i in issues)}
 
-    if output_root is not None:
-        register_edit_tools(server, load, output_root)
+    if save_beside_input:
+        register_edit_tools(server, load, root)
 
     return server
 
 
-def register_edit_tools(server, load, output_root):
+def register_edit_tools(server, load, root):
     from gxw.offline_project import edit_ladder_project, read_offline_project, read_ordered_program
 
     pending = {}
@@ -192,11 +196,13 @@ def register_edit_tools(server, load, output_root):
 
     @server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=False))
     def save_instruction_replacement(preview_id: str, output_name: str) -> dict:
-        """Save the reviewed preview as a new .gxw in the separate output folder. Call only after the user approves the preview."""
+        """Save the reviewed preview as a new .gxw beside the input file. Call only after the user approves the preview."""
         name = Path(output_name)
         if (name.name != output_name or ":" in output_name or os.path.isreserved(output_name)
                 or name.suffix.lower() != ".gxw"):
             raise ValueError("出力にはパスを含まない .gxw ファイル名を指定してください。")
+        if len(name.stem) > 30:
+            raise ValueError("出力ファイル名は拡張子を除いて30文字以内にしてください。")
         with lock:
             entry = pending.get(preview_id)
             if entry is None:
@@ -207,9 +213,9 @@ def register_edit_tools(server, load, output_root):
             if hashlib.sha256(load(relative_path).raw).hexdigest() != baseline:
                 del pending[preview_id]
                 raise ValueError("バックアップが変更されました。プレビューを作成し直してください。")
-            destination = output_root / name
+            destination = project_path(root, relative_path).with_name(name.name)
             # Windows rename publishes a completed file and fails if the destination exists.
-            with tempfile.NamedTemporaryFile(dir=output_root, delete=False) as stream:
+            with tempfile.NamedTemporaryFile(dir=destination.parent, delete=False) as stream:
                 temporary = Path(stream.name)
                 try:
                     stream.write(data)
@@ -227,7 +233,8 @@ def register_edit_tools(server, load, output_root):
                 temporary.unlink(missing_ok=True)
             del pending[preview_id]
         return {"output_name": name.name, "output_sha256": output_hash,
-                "source_sha256": baseline, "read_ladder_from_output": True,
+                "source_sha256": baseline, "read_ladder_from_output": False,
+                "relative_path": destination.relative_to(root).as_posix(),
                 "gxworks_compile": "not_run"}
 
 
@@ -235,7 +242,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", required=True, type=Path, help="Directory of permitted .gxw files")
     parser.add_argument("--gxworks-agent", required=True, type=Path, help="Trusted GXWorks Agent checkout")
-    parser.add_argument("--output-root", type=Path, help="Separate directory for exported .gxw copies")
+    parser.add_argument("--output-root", type=Path, help="Optional read-only directory for previously exported .gxw copies")
+    parser.add_argument("--save-beside-input", action="store_true",
+                        help="Enable exporting a new GXW beside its input file")
     args = parser.parse_args()
     root = args.root.resolve(strict=True)
     upstream_src = args.gxworks_agent.resolve(strict=True) / "src"
@@ -246,7 +255,7 @@ def main():
     if output_root is not None and (not output_root.is_dir()
             or output_root.is_relative_to(root) or root.is_relative_to(output_root)):
         parser.error("The output directory must be separate from the backup directory.")
-    create_server(root, output_root).run(transport="stdio")
+    create_server(root, output_root, save_beside_input=args.save_beside_input).run(transport="stdio")
 
 
 if __name__ == "__main__":

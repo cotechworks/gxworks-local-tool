@@ -202,10 +202,40 @@ def register_edit_tools(server, load, root):
         instructions.append({"op": output_op, "args": output_args})
         return instructions
 
+    @server.tool(annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False))
+    def preview_statement_change(relative_path: str, source_name: str, record_index: int,
+                                 operation: str, expected_text: str | None = None,
+                                 text: str | None = None, expected_op: str | None = None,
+                                 expected_args: list[str] | None = None) -> dict:
+        """Preview one statement insertion before an instruction, replacement, or deletion."""
+        if operation == "insert_before":
+            if expected_op is None or expected_args is None or expected_text is not None:
+                raise ValueError("追加位置の命令とオペランドを指定してください。")
+            expected = {"op": expected_op, "args": expected_args}
+        elif operation in ("replace", "delete"):
+            if expected_text is None or expected_op is not None or expected_args is not None:
+                raise ValueError("現在のステートメント本文を指定してください。")
+            expected = {"kind": "statement", "text": expected_text}
+        else:
+            raise ValueError("operation は insert_before、replace、delete のいずれかです。")
+        if operation == "delete":
+            if text is not None:
+                raise ValueError("削除時は text を省略してください。")
+            records = []
+        else:
+            if not text or not text.strip() or any(c in text for c in "\r\n\0"):
+                raise ValueError("空白だけでない一行のステートメントを指定してください。")
+            records = [{"kind": "statement", "text": text}]
+        for candidate in (expected_text, text):
+            if candidate and candidate.lstrip().upper().startswith(";FB"):
+                raise ValueError("FB の構造を表すレコードは編集できません。")
+        return preview_edit(relative_path, source_name, record_index, expected, records, operation, statement=True)
+
     def preview_edit(relative_path, source_name, record_index, expected, instructions, operation,
-                     *, block=False, between=False):
+                     *, block=False, between=False, statement=False):
         inserting = operation == "insert_before"
-        instructions = [{**row, "op": row["op"].strip().upper()} for row in instructions]
+        instructions = [{**row, "op": row["op"].strip().upper()} if "op" in row else row
+                        for row in instructions]
         project = load(relative_path)
         selected = select_ladder(project, source_name)
         before = read_ordered_program(project, selected["source_name"])
@@ -215,23 +245,30 @@ def register_edit_tools(server, load, root):
         if not 0 <= record_index < len(rows):
             raise ValueError("record_index が範囲外です。")
         original = rows[record_index]
-        if "op" not in original or (not inserting and original["op"] == "END"):
+        if statement and inserting:
+            if record_index != 0 and record_index not in block_start_indices(before):
+                raise ValueError("追加位置には回路先頭の命令を指定してください。")
+        elif not statement and ("op" not in original or (not inserting and original["op"] == "END")):
             raise ValueError("通常のラダー命令を指定してください。")
-        if expected != {"op": original["op"], "args": original["args"]}:
-            raise ValueError("指定した編集前の命令がバックアップの内容と一致しません。")
+        if any(original.get(key) != value for key, value in expected.items()):
+            raise ValueError("指定した編集前のレコードがバックアップの内容と一致しません。")
+        if statement and any((row.get("text") or "").lstrip().upper().startswith(";FB")
+                             for row in rows if row.get("kind") == "statement"):
+            # FB markup is encoded as statements. Restrict edits around those records.
+            for neighbor in rows[max(0, record_index - 1):record_index + 2]:
+                if (neighbor.get("text") or "").lstrip().upper().startswith(";FB"):
+                    raise ValueError("FB の構造レコードに隣接する位置は編集できません。")
         if block and selected["unit_kind"] != "program":
             raise ValueError("回路ブロックを追加できるのは END がある通常ラダープログラムです。")
         if between and record_index not in inter_block_indices(before):
             raise ValueError("read_ladder が返す既存回路間の挿入位置を指定してください。")
-        if (any(not row["op"] or row["op"] == "END" for row in instructions)
+        if (any("op" in row and (not row["op"] or row["op"] == "END") for row in instructions)
                 or (not inserting and instructions == [expected])):
-            raise ValueError("END 以外の命令を指定してください。置換では変更前と異なる命令が必要です。")
+            raise ValueError("編集可能な内容を指定してください。置換では変更前と異なる内容が必要です。")
         edited = edit_ladder_project(project.raw, selected["source_name"], [{
             "operation": operation, "record_index": record_index,
             "expected": expected, "instructions": instructions,
         }])
-        if not 0 < len(edited.data) <= MAX_PROJECT_BYTES:
-            raise ValueError("結果ファイルが読み取り上限を超えています。")
         output_project = read_offline_project(edited.data)
         after = read_ordered_program(output_project, selected["source_name"])
         new_rows = after["source_records"]
@@ -242,7 +279,9 @@ def register_edit_tools(server, load, root):
         end = record_index + len(instructions)
         edited_rows = new_rows[record_index:end]
         if (after["coverage"]["parse_status"] != "complete"
-                or [{"op": row.get("op"), "args": row.get("args")} for row in edited_rows] != instructions
+                or len(edited_rows) != len(instructions)
+                or any(any(row.get(key) != value for key, value in desired.items())
+                       for row, desired in zip(edited_rows, instructions))
                 or old_raw != new_raw[:record_index] + new_raw[end:]):
             raise ValueError("読み戻したラダーの差分が、指定された命令編集と一致しません。")
         if between:
@@ -256,20 +295,58 @@ def register_edit_tools(server, load, root):
                     if project.streams[name] != output_project.streams[name]] != [selected["source_name"]]):
             raise ValueError("対象以外のプロジェクトオブジェクトが変化したため保存できません。")
 
-        preview_id = secrets.token_urlsafe(24)
-        baseline = hashlib.sha256(project.raw).hexdigest()
-        output_hash = hashlib.sha256(edited.data).hexdigest()
-        with lock:
-            pending.clear()
-            pending[preview_id] = (relative_path, baseline, edited.data, output_hash)
+        receipt = stage_preview(relative_path, project.raw, edited.data)
         after_details = [{"step": row["step"], **instruction}
                          for row, instruction in zip(edited_rows, instructions)]
-        return {"preview_id": preview_id, "source_name": selected["source_name"],
+        return {**receipt, "source_name": selected["source_name"],
                 "record_index": record_index, "before": {"step": original["step"], **expected},
-                "after": after_details if block else after_details[0],
+                "after": after_details if block else (after_details[0] if after_details else None),
                 "operation": operation,
-                "source_sha256": baseline, "output_sha256": output_hash,
-                "verified_instruction_changes": len(instructions), "gxworks_compile": "not_run"}
+                "verified_instruction_changes": 0 if statement else len(instructions),
+                "verified_statement_changes": 1 if statement else 0, "gxworks_compile": "not_run"}
+
+    @server.tool(annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False))
+    def preview_device_comment_replacement(relative_path: str, address: str, expected_comment: str,
+                                           new_comment: str, comment_table: str | None = None) -> dict:
+        """Preview replacing one existing device comment in a stored QCD table."""
+        from gxw.device_comments import parse_device_comments
+        from gxw.offline_project import prepare_comment_replacements, project_comment_changes
+        from gxw.project_writer import write_project_replacements
+
+        address = address.strip().upper()
+        if not new_comment.strip() or any(c in new_comment for c in "\r\n\0"):
+            raise ValueError("空白だけでない一行のデバイスコメントを指定してください。")
+        if new_comment == expected_comment:
+            raise ValueError("変更前と異なるコメントを指定してください。")
+        project = load(relative_path)
+        tables = [name for name in project.streams if name.lower().endswith(".qcd")]
+        if comment_table is None and len(tables) == 1:
+            comment_table = tables[0]
+        if comment_table not in tables:
+            raise ValueError("inspect_project が返すコメント表の source_name を指定してください。")
+        stored = parse_device_comments(project.streams[comment_table], logical_name=comment_table,
+                                       plc_model=project.context["cpu"])
+        if address not in stored.comments or stored.comments[address] != expected_comment:
+            raise ValueError("既存コメントのアドレスと現在の本文が一致しません。")
+        replacements = prepare_comment_replacements(project, {address: new_comment}, comment_table)
+        edited = write_project_replacements(project.raw, replacements)
+        change = {"table": comment_table, "address": address, "before": expected_comment, "after": new_comment}
+        if (edited.report.get("modified_objects") != [comment_table]
+                or project_comment_changes(project.raw, edited.data) != [change]):
+            raise ValueError("読み戻した差分が、指定されたコメント編集一件と一致しません。")
+        return {**stage_preview(relative_path, project.raw, edited.data), **change,
+                "verified_device_comment_changes": 1, "gxworks_compile": "not_run"}
+
+    def stage_preview(relative_path, original, data):
+        if not 0 < len(data) <= MAX_PROJECT_BYTES:
+            raise ValueError("結果ファイルが読み取り上限を超えています。")
+        preview_id = secrets.token_urlsafe(24)
+        baseline = hashlib.sha256(original).hexdigest()
+        output_hash = hashlib.sha256(data).hexdigest()
+        with lock:
+            pending.clear()
+            pending[preview_id] = (relative_path, baseline, data, output_hash)
+        return {"preview_id": preview_id, "source_sha256": baseline, "output_sha256": output_hash}
 
     save_annotations = ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=False)
 
@@ -321,16 +398,17 @@ def register_edit_tools(server, load, root):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", required=True, type=Path, help="Directory of permitted .gxw files")
-    parser.add_argument("--gxworks-agent", required=True, type=Path, help="Trusted GXWorks Agent checkout")
     parser.add_argument("--output-root", type=Path, help="Optional read-only directory for previously exported .gxw copies")
     parser.add_argument("--save-beside-input", action="store_true",
                         help="Enable exporting a new GXW beside its input file")
     args = parser.parse_args()
     root = args.root.resolve(strict=True)
-    upstream_src = args.gxworks_agent.resolve(strict=True) / "src"
-    if not root.is_dir() or not (upstream_src / "gxw" / "offline_project.py").is_file():
-        parser.error("A valid project directory and GXWorks Agent checkout are required.")
-    sys.path.insert(0, str(upstream_src))
+    bundled_src = Path(__file__).resolve().parent / "vendor" / "gxworks-agent" / "src"
+    if not root.is_dir():
+        parser.error("A valid project directory is required.")
+    if not (bundled_src / "gxw" / "offline_project.py").is_file():
+        parser.error("The bundled GXW runtime is missing from the tool directory.")
+    sys.path.insert(0, str(bundled_src))
     output_root = args.output_root.resolve(strict=True) if args.output_root else None
     if output_root is not None and (not output_root.is_dir()
             or output_root.is_relative_to(root) or root.is_relative_to(output_root)):

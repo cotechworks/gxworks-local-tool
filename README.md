@@ -1,10 +1,10 @@
 # GXWorks Local Tool
 
-GX Works2 の保存済み `.gxw` から、指定したラダーとデバイスコメントを Codex に返す MCP サーバーです。GXWorks Agent のローカルチェックアウトにあるデコーダーを利用します。開発時の参照コミットは `83de2c39f37dec89b69022cdcc3f23503862f7c1` です。既存デコーダーのライセンスは参照元の `LICENSE` と `LICENSE-SCOPE.md` を参照してください。
+GX Works2 の保存済み `.gxw` から、指定したラダーとデバイスコメントを Codex に返す MCP サーバーです。GXW デコーダーと編集処理は `vendor/gxworks-agent` に同梱されています。取り込み元、ファイル一覧、ライセンスは [同梱情報](vendor/gxworks-agent/UPSTREAM.md) を参照してください。
 
 ## 環境構築
 
-Python 3.13 と既存の GXWorks Agent チェックアウトが必要です。この PC では次の場所に専用環境を用意します。依存パッケージの初回取得にはネット接続が必要です。
+Python 3.13 が必要です。GXWorks Agent の別途インストールやチェックアウトは不要です。この PC では次の場所に専用環境を用意します。依存パッケージの初回取得にはネット接続が必要です。
 
 ```powershell
 $venv = Join-Path $env:LOCALAPPDATA 'gxworks-local-tool\venv'
@@ -14,7 +14,7 @@ python -m venv $venv
 
 ## Codex で使う
 
-この作業フォルダを Codex の信頼済みプロジェクトとして開きます。同梱の `.codex/config.toml` はこの PC のパスを使います。別の PC では Python・スクリプト・GXWorks Agent・読み取り対象ルートのパスを更新してください。設定を読み込んだ新しいセッションで MCP ツールが表示されることを確認してください。
+この作業フォルダを Codex の信頼済みプロジェクトとして開きます。同梱の `.codex/config.toml` はこの PC のパスを使います。別の PC では Python・スクリプト・読み取り対象ルートのパスを更新してください。設定を読み込んだ新しいセッションで MCP ツールが表示されることを確認してください。
 
 設定の `--root` は入力ルートで、バックアップフォルダ `C:\Users\cotec\Desktop\新しいフォルダー` です。各ツールの `relative_path` には、たとえば `検証用/試験.gxw` のように、そのルートからの相対パスを渡します。対象を絞る場合は `--root` を案件コピー用の下位フォルダに変更できます。PLC プロジェクトでは `--save-beside-input` を指定し、入力と同じフォルダに別名保存できます。`--output-root` は以前の別フォルダ出力を参照するための設定です。このツールの開発フォルダにある設定は読み取り専用です。
 
@@ -38,6 +38,22 @@ python -m venv $venv
 ## 既存回路の間に回路ブロックを追加する
 
 `read_ladder` がページごとに返す `inter_block_insertion_indices` から、後ろ側の回路の先頭を選びます。`preview_ladder_block_between` にその `record_index` と命令の `expected_op`・`expected_args`、新しい `contacts`・`output_op`・`output_args` を渡します。接点・出力の指定と保存方法は END 直前への追加と同じです。回路先頭の直前にコメントなどの非命令レコードがある境界は挿入候補から除きます。
+
+## ステートメントを追加・編集・削除する
+
+`read_ladder` の `include_comments=true` で対象レコードを確認し、`preview_statement_change` で一件ずつプレビューします。
+
+| 操作 | 指定する内容 |
+| --- | --- |
+| `insert_before` | 回路先頭命令の `record_index`、`expected_op`、`expected_args` と新しい `text` |
+| `replace` | ステートメントの `record_index`、現在の `expected_text` と新しい `text` |
+| `delete` | ステートメントの `record_index` と現在の `expected_text` |
+
+本文は一行です。FB 構造を表すレコードと隣接する位置は対象外です。差分確認後は `save_instruction_edit` で別名保存し、`include_comments=true` で読み戻します。
+
+## デバイスコメントを編集する
+
+`read_device_comments` で現在の本文を確認し、`preview_device_comment_replacement` に `address`、`expected_comment`、`new_comment` を渡します。コメント表が複数ある場合は `inspect_project` が返す表の `source_name` を `comment_table` に指定してください。対象は登録済みのコメント一件で、新しい本文は一行です。差分確認後に `save_instruction_edit` で別名保存し、出力の相対パスを `read_device_comments` に指定して確認します。
 
 ## 読み取り範囲
 

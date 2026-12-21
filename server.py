@@ -62,6 +62,35 @@ def inter_block_indices(ordered):
             if rows[index].get("op") not in (None, "END") and rows[index - 1].get("op")]
 
 
+def q03udv_display_steps(ordered):
+    """Map instruction records to the start of their GX Works2 display row."""
+    if ordered["listing"].profile != "q03udv":
+        return {}
+    steps = {}
+    statement_words = 0
+    leading_words = 0
+    for row in ordered["source_records"]:
+        kind = row.get("kind")
+        if kind == "statement":
+            raw = bytes.fromhex(row["raw_hex"])
+            if len(raw) < 4 or raw[0] != len(raw) or raw[1] != 0x80 or raw[-1] != len(raw):
+                break
+            width = raw[2]
+            if width > 1:
+                if width != (len(raw) + 1) // 2:
+                    break
+                statement_words += width
+                leading_words += width
+        elif "op" in row and row["step"] is not None:
+            # A circuit begins at its preceding integrated statements.
+            steps[row["record_index"]] = row["step"] + statement_words - leading_words
+            leading_words = 0
+        else:
+            # Do not project addresses beyond an unverified record type.
+            break
+    return steps
+
+
 def create_server(root, output_root=None, *, save_beside_input=False):
     from gxw.models import GXWFormatError
     from gxw.offline_project import read_ordered_program
@@ -126,6 +155,36 @@ def create_server(root, output_root=None, *, save_beside_input=False):
                     i for i in inter_block_indices(result) if offset <= i < next_offset
                 ] if coverage["parse_status"] == "complete" and selected["unit_kind"] == "program" else [],
                 "records": records, "device_operands_on_page": sorted(devices)}
+
+    @server.tool(annotations=annotation)
+    def list_ladder_blocks(relative_path: str, source_name: str, from_output: bool = False) -> dict:
+        """List each decoded circuit's first instruction, source step, and preceding statements."""
+        project = load(relative_path, from_output)
+        selected = select_ladder(project, source_name)
+        ordered = read_ordered_program(project, selected["source_name"])
+        source = ordered["source_records"]
+        display_steps = q03udv_display_steps(ordered)
+        blocks = []
+        for network in ordered["raw_networks"]:
+            first = next((row for row in network["raw_instructions"] if row.get("op")), None)
+            if first is None or first["op"] == "END":
+                continue
+            index = first["record_index"]
+            statements = []
+            for preceding in range(index - 1, -1, -1):
+                row = source[preceding]
+                if row.get("kind") != "statement":
+                    break
+                value = row.get("text")
+                if value is not None and not value.lstrip().upper().startswith(";FB"):
+                    statements.append({"record_index": preceding, "text": value})
+            blocks.append({"block_id": network["id"], "record_index": index, "step": first["step"],
+                           "gxworks2_display_step": display_steps.get(index),
+                           "op": first["op"], "args": first["args"],
+                           "statements": list(reversed(statements))})
+        return {"cpu": project.context["cpu"], "source_name": selected["source_name"],
+                "parse_status": ordered["coverage"]["parse_status"],
+                "step_basis": "gxw_decoded_instruction", "blocks": blocks}
 
     @server.tool(annotations=annotation)
     def read_device_comments(relative_path: str, addresses: list[str], from_output: bool = False) -> dict:

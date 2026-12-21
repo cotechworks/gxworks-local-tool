@@ -36,7 +36,10 @@ args = ['-I', '-B', 'C:/Tools/gxworks-local-tool/server.py', '--root', 'C:/PLC/B
 | --- | --- |
 | `inspect_project` | CPU 型式、プログラム・FB のソース名、読取可否、コメント表 |
 | `read_ladder` | 指定した `source_name` のラダーレコード。既定50件で、続きは `next_offset` を指定。ステートメントを含める場合は `include_comments=true` |
+| `list_ladder_blocks` | 指定したソースで解析できた回路ごとに、先頭命令の `record_index`、`step`、画面左側の番号 `gxworks2_display_step`、直前のステートメントを一覧表示 |
 | `read_device_comments` | 指定した1～50アドレスの保存済みコメント。コメント表間で値が競合する場合は `ambiguous` に表示 |
+
+先頭回路やステートメント付きの回路も `list_ladder_blocks` の対象です。`END` だけの行は含みません。`step` は GXW の命令解析値です。`gxworks2_display_step` は Q03UDV で一体型ステートメントの占有幅を反映した回路表示番号で、対象外の CPU や幅を確定できない位置では `null` を返します。
 
 ## 編集と別名保存
 
